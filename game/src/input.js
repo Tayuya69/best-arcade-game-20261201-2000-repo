@@ -1,7 +1,9 @@
 // Keyboard and mouse, both steering the same skiff: arrows or A/D slide it,
-// the mouse pulls it toward the pointer, Enter/Space confirms, P pauses.
+// the mouse pulls it toward the pointer, Enter/Space confirms, P pauses,
+// Space or Shift dashes while playing.
 export const ACTION_CONFIRM = 'confirm';
 export const ACTION_PAUSE = 'pause';
+export const ACTION_DASH = 'dash';
 
 export function createInput(canvas) {
   const keys = new Set();
@@ -45,7 +47,7 @@ export function createInput(canvas) {
       return { dir, mouseX };
     },
     consume(action) {
-      const code = action === ACTION_CONFIRM ? ['Enter', 'Space'] : ['KeyP', 'Escape'];
+      const code = action === ACTION_CONFIRM ? ['Enter', 'Space'] : action === ACTION_DASH ? ['Space', 'ShiftLeft', 'ShiftRight'] : ['KeyP', 'Escape'];
       for (const c of code) {
         if (pressed.has(c)) {
           pressed.delete(c);

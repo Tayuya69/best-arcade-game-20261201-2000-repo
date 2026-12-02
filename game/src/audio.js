@@ -53,6 +53,9 @@ export function createAudio() {
     wave() {
       blip(330, 0.35, 'triangle', 0.1, 660);
     },
+    dash() {
+      blip(180, 0.18, 'sawtooth', 0.1, 720);
+    },
     over() {
       blip(392, 0.22, 'sine', 0.12, 392);
       setTimeout(() => blip(311, 0.3, 'sine', 0.12, 311), 220);

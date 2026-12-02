@@ -47,6 +47,21 @@ function drawSky(ctx, state) {
   }
   ctx.globalAlpha = 1;
 
+  // Fireflies drift over the lagoon: the sky is alive even between falls.
+  for (let i = 0; i < 14; i += 1) {
+    const fx = ((i * 197.3) % FIELD.width + Math.sin(state.time * 0.5 + i * 2.1) * 26 + FIELD.width) % FIELD.width;
+    const fy = 90 + ((i * 131.7) % 300) + Math.cos(state.time * 0.7 + i * 1.3) * 14;
+    const glowA = 0.25 + 0.55 * Math.abs(Math.sin(state.time * 1.6 + i * 1.9));
+    ctx.fillStyle = `rgba(255, 220, 120, ${glowA * 0.35})`;
+    ctx.beginPath();
+    ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `rgba(255, 240, 170, ${glowA})`;
+    ctx.beginPath();
+    ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // The water: dark bands with slow-moving glints.
   ctx.fillStyle = '#0a2438';
   ctx.fillRect(0, 470, FIELD.width, FIELD.height - 470);
@@ -71,6 +86,19 @@ function drawSkiff(ctx, state) {
   ctx.translate(cx, SKIFF.y + SKIFF.height / 2);
   ctx.rotate(s.tilt);
   if (state.shake > 0) ctx.translate((Math.random() - 0.5) * 6, 0);
+  // Dash wake: bright streaks behind the skiff while it bursts.
+  if (state.dashLeft > 0) {
+    const dir = Math.sign(s.tilt) || (s.vx >= 0 ? 1 : -1);
+    ctx.strokeStyle = 'rgba(255, 240, 170, 0.85)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i += 1) {
+      const yy = -2 + i * 7;
+      ctx.beginPath();
+      ctx.moveTo(-dir * (SKIFF.width / 2 + 6), yy);
+      ctx.lineTo(-dir * (SKIFF.width / 2 + 34 + i * 8), yy);
+      ctx.stroke();
+    }
+  }
   // Hull: a warm wooden crescent with a lantern mast.
   ctx.fillStyle = '#8a5a2b';
   ctx.beginPath();
@@ -103,6 +131,44 @@ function drawSkiff(ctx, state) {
     ctx.arc(0, -6, 58, 0, Math.PI * 2);
     ctx.stroke();
   }
+  ctx.restore();
+}
+
+function drawGolden(ctx, item) {
+  // The sun-shell: a big gold glow, rays that spin, and sparkles — the
+  // brightest thing in the sky, so the eye goes straight to the prize.
+  const glow = ctx.createRadialGradient(item.x, item.y, 2, item.x, item.y, 44);
+  glow.addColorStop(0, 'rgba(255, 226, 122, 0.98)');
+  glow.addColorStop(0.35, 'rgba(255, 190, 60, 0.5)');
+  glow.addColorStop(1, 'rgba(255, 190, 60, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(item.x, item.y, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  ctx.translate(item.x, item.y);
+  ctx.rotate(item.spin);
+  ctx.strokeStyle = 'rgba(255, 226, 122, 0.9)';
+  ctx.lineWidth = 2.5;
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 17, Math.sin(a) * 17);
+    ctx.lineTo(Math.cos(a) * 26, Math.sin(a) * 26);
+    ctx.stroke();
+  }
+  ctx.rotate(-item.spin);
+  ctx.fillStyle = '#ffe27a';
+  ctx.beginPath();
+  ctx.moveTo(0, -15);
+  ctx.quadraticCurveTo(15, -4, 10, 15);
+  ctx.quadraticCurveTo(0, 9, -10, 15);
+  ctx.quadraticCurveTo(-15, -4, 0, -15);
+  ctx.fill();
+  ctx.fillStyle = '#fff8d0';
+  ctx.beginPath();
+  ctx.arc(0, 2, 6, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
@@ -236,6 +302,7 @@ function drawItems(ctx, state) {
   for (const item of state.items) {
     if (!item.active) continue;
     if (item.kind === 'shell') drawShell(ctx, item, state);
+    else if (item.kind === 'golden') drawGolden(ctx, item);
     else if (item.kind === 'mine') drawMine(ctx, item);
     else if (item.kind === 'eel') drawEel(ctx, item, state);
     else drawPickup(ctx, item);
@@ -309,6 +376,16 @@ function drawHud(ctx, state) {
     ctx.font = 'bold 15px sans-serif';
     ctx.fillText(`LODESTONE ${state.magnetLeft.toFixed(0)}s`, FIELD.width - 24, 66);
   }
+  // Dash gauge, top-left under the lives: full gold means the burst is ready.
+  const dashReady = 1 - Math.max(0, state.dashCooldown) / 1.3;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = state.dashLeft > 0 ? '#ffe27a' : '#9fd8ff';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText(state.dashLeft > 0 ? 'DASH!' : dashReady >= 1 ? 'DASH READY' : 'DASH', 24, 66);
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.fillRect(24, 74, 90, 5);
+  ctx.fillStyle = '#ffe27a';
+  ctx.fillRect(24, 74, 90 * dashReady, 5);
 }
 
 function panel(ctx, x, y, w, h) {
@@ -333,8 +410,8 @@ function drawTitle(ctx, state, best) {
   ctx.fillText('Dodge the drift mines and the storm eels.', FIELD.width / 2, 330);
   ctx.fillStyle = '#9fd8ff';
   ctx.font = '17px sans-serif';
-  ctx.fillText('ARROWS / A D or MOUSE to steer  •  chain catches for COMBO x8', FIELD.width / 2, 372);
-  ctx.fillText('Near-miss a mine: +25  •  S shield  •  M lodestone pulls shells in', FIELD.width / 2, 398);
+  ctx.fillText('ARROWS / A D or MOUSE to steer  •  SPACE / SHIFT to DASH', FIELD.width / 2, 372);
+  ctx.fillText('Chain catches for COMBO x8  •  golden sun-shells pay 50 x combo', FIELD.width / 2, 398);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 24px sans-serif';
   ctx.fillText('PRESS ENTER OR CLICK TO SET SAIL', FIELD.width / 2, 452);
@@ -375,7 +452,7 @@ function drawOver(ctx, state, best) {
   ctx.fillStyle = '#dfe9ff';
   ctx.font = '20px sans-serif';
   ctx.fillText(`Wave ${state.wave}  •  ${state.caught} shells caught  •  best combo x${state.bestCombo}`, FIELD.width / 2, 380);
-  ctx.fillText(`Near misses ${state.nearMisses}  •  Best ${Math.max(best, state.score)}`, FIELD.width / 2, 410);
+  ctx.fillText(`Sun-shells ${state.goldenCaught}  •  Near misses ${state.nearMisses}  •  Best ${Math.max(best, state.score)}`, FIELD.width / 2, 410);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 22px sans-serif';
   ctx.fillText('PRESS ENTER OR CLICK TO SAIL AGAIN', FIELD.width / 2, 466);

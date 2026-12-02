@@ -9,7 +9,7 @@
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld, EVENT_HIT, EVENT_NEAR_MISS, EVENT_OVER, EVENT_PICKUP, EVENT_WAVE } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_DASH, ACTION_PAUSE, createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
@@ -93,6 +93,7 @@ function frame(now) {
       announce();
     }
   } else if (screen === SCREEN_PLAY) {
+    if (input.consume(ACTION_DASH) && world.tryDash()) audio.dash();
     accumulator += dt;
     while (accumulator >= STEP) {
       accumulator -= STEP;

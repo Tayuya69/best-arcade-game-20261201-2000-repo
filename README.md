@@ -17,6 +17,9 @@ grazes past your hull pays a near-miss bonus; a shield pickup blocks one
 hit; a lodestone pulls shells toward you.
 
 - **Steer:** Arrow keys / A D, or move the mouse — the skiff follows it.
+- **Dash:** Space or Shift — a burst of speed to escape an eel or lunge for a shell (1.3s cooldown, gauge top-left).
+- **Golden sun-shells:** rare, fast, worth 50 x combo — the prize to chase.
+- **Shell showers:** from wave 2, bursts of shells rain down at once.
 - **Pause:** P or Esc. **Restart:** Enter or click.
 - **Score:** top centre. **Lives:** lanterns, top-left corner. **Wave:** top-right.
 - **Game over** shows the final score, the wave reached, shells caught and

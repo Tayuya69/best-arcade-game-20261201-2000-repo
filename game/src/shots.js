@@ -45,11 +45,12 @@ function timeToHit(state, direction, horizon) {
 }
 
 /** Of the safe ways to move, the one toward the lowest shell (or the centre). */
-function autopilot(state, horizon) {
+function autopilot(world, horizon) {
+  const state = world.state;
   const skiff = state.skiff;
   let shell = null;
   for (const item of state.items) {
-    if (item.active && item.kind === 'shell' && (shell === null || item.y > shell.y)) shell = item;
+    if (item.active && (item.kind === 'shell' || item.kind === 'golden') && (shell === null || item.y > shell.y)) shell = item;
   }
   const target = shell === null ? FIELD.width / 2 : shell.x;
   const centre = skiff.x + SKIFF.width / 2;
@@ -63,6 +64,10 @@ function autopilot(state, horizon) {
       bestTime = time;
       best = dir;
     }
+  }
+  // Dash out of a threat that is about to land, or lunge for a far shell.
+  if ((bestTime < 0.45 && bestTime !== Infinity) || Math.abs(target - centre) > 260) {
+    world.tryDash();
   }
   return { dir: best, mouseX: null };
 }
@@ -81,7 +86,7 @@ export function stageShot(name, world) {
   const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
   let over = false;
   for (let i = 0; i < limit / STEP; i += 1) {
-    const events = world.step(STEP, autopilot(world.state, horizon), false);
+    const events = world.step(STEP, autopilot(world, horizon), false);
     if (events & EVENT_OVER) {
       over = true;
       break;

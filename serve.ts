@@ -1,20 +1,20 @@
-// A small static server for game/ (Node 22, standard library only), so the
-// entry can be played locally without a build step: `node serve.ts` serves
-// game/ on http://localhost:8080. It answers with the MIME types a browser
-// game needs, refuses any path that climbs out of game/, and otherwise does
-// nothing clever: a development convenience, not a server for the internet.
+// A tiny static server for game/ (Node 22, standard library only), so the
+// entry can be played locally with no build step: `node serve.ts` puts
+// game/ on http://localhost:8080. It serves the MIME types a browser game
+// needs, answers 403 to any path that climbs out of game/, and does
+// nothing else clever: a development convenience, not a server for the web.
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-const args = process.argv.slice(2);
-const portArg = args.indexOf('--port');
-const wanted = portArg === -1 ? 8080 : Number(args[portArg + 1]);
-const port = Number.isInteger(wanted) && wanted > 0 && wanted < 65536 ? wanted : 8080;
+const argv = process.argv.slice(2);
+const flagAt = argv.indexOf('--port');
+const asked = flagAt === -1 ? 8080 : Number(argv[flagAt + 1]);
+const port = Number.isInteger(asked) && asked > 0 && asked < 65536 ? asked : 8080;
 
-const MIME: Record<string, string> = {
+const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -55,7 +55,7 @@ createServer((request, response) => {
     return;
   }
   response.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
+    'content-type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
     'content-length': size,
     'cache-control': 'no-store',
   });

@@ -4,8 +4,10 @@
 import {
   COMBO_CAP,
   COMBO_WINDOW,
+  DASH,
   EEL,
   FIELD,
+  GOLDEN,
   LIVES,
   MINE,
   MINE_CHANCE,
@@ -14,6 +16,7 @@ import {
   PICKUP,
   PICKUP_CHANCE,
   SHELL,
+  SHOWER,
   SKIFF,
   SPAWN,
   STEP,
@@ -28,6 +31,7 @@ export const EVENT_WAVE = 8;
 export const EVENT_NEAR_MISS = 16;
 
 export const KIND_SHELL = 'shell';
+export const KIND_GOLDEN = 'golden';
 export const KIND_MINE = 'mine';
 export const KIND_EEL = 'eel';
 export const KIND_SHIELD = 'shield';
@@ -47,9 +51,12 @@ export function createWorld(rng) {
       comboLeft: 0,
       bestCombo: 0,
       caught: 0,
+      goldenCaught: 0,
       nearMisses: 0,
       shield: false,
       magnetLeft: 0,
+      dashLeft: 0,
+      dashCooldown: 0,
       skiff: { x: FIELD.width / 2 - SKIFF.width / 2, vx: 0, tilt: 0 },
       items: [],
       popups: [],
@@ -85,14 +92,36 @@ export function createWorld(rng) {
   function spawnFall() {
     const roll = rng.next();
     let kind = KIND_SHELL;
-    if (roll < mineChance()) kind = KIND_MINE;
-    else if (roll < mineChance() + PICKUP_CHANCE) kind = rng.chance(0.5) ? KIND_SHIELD : KIND_MAGNET;
+    if (roll < GOLDEN.chance) kind = KIND_GOLDEN;
+    else if (roll < GOLDEN.chance + mineChance()) kind = KIND_MINE;
+    else if (roll < GOLDEN.chance + mineChance() + PICKUP_CHANCE) kind = rng.chance(0.5) ? KIND_SHIELD : KIND_MAGNET;
     const x = rng.range(24, FIELD.width - 24);
     const fall = rng.range(SHELL.fallMin, SHELL.fallMax) * (1 + (state.wave - 1) * 0.07);
     const base = { kind, x, y: -24, active: true, scored: false, spin: rng.range(0, Math.PI * 2) };
     if (kind === KIND_SHELL) return { ...base, radius: SHELL.radius, speed: fall, bob: rng.range(0, 6.28) };
+    if (kind === KIND_GOLDEN) return { ...base, radius: GOLDEN.radius, speed: fall * GOLDEN.fallMult, bob: rng.range(0, 6.28) };
     if (kind === KIND_MINE) return { ...base, radius: MINE.radius, speed: rng.range(MINE.fallMin, MINE.fallMax) * (1 + (state.wave - 1) * 0.06), bob: 0 };
     return { ...base, radius: PICKUP.radius, speed: fall * 0.8, bob: rng.range(0, 6.28) };
+  }
+
+  // A shell shower: a burst of shells at once, so the sky is never empty
+  // and the player sometimes has to choose which one to chase.
+  function spawnShower() {
+    const centre = rng.range(120, FIELD.width - 120);
+    for (let i = 0; i < SHOWER.count; i += 1) {
+      const fall = rng.range(SHELL.fallMin, SHELL.fallMax) * (1 + (state.wave - 1) * 0.07);
+      state.items.push({
+        kind: KIND_SHELL,
+        x: Math.max(24, Math.min(FIELD.width - 24, centre + (i - (SHOWER.count - 1) / 2) * 70 + rng.range(-14, 14))),
+        y: -24 - i * 26,
+        active: true,
+        scored: false,
+        spin: rng.range(0, Math.PI * 2),
+        radius: SHELL.radius,
+        speed: fall,
+        bob: rng.range(0, 6.28),
+      });
+    }
   }
 
   function spawnEel() {
@@ -162,9 +191,11 @@ export function createWorld(rng) {
     state.combo = Math.min(state.combo + 1, COMBO_CAP);
     state.bestCombo = Math.max(state.bestCombo, state.combo);
     state.comboLeft = COMBO_WINDOW;
-    const gained = SHELL.baseScore * state.combo;
+    const isGolden = item.kind === KIND_GOLDEN;
+    if (isGolden) state.goldenCaught += 1;
+    const gained = (isGolden ? GOLDEN.baseScore : SHELL.baseScore) * state.combo;
     state.score += gained;
-    addPopup(item.x, item.y, `+${gained}`, state.combo >= 4 ? '#ffd94d' : '#b8ff9e');
+    addPopup(item.x, item.y, isGolden ? `SUN-SHELL +${gained}` : `+${gained}`, isGolden ? '#ffe27a' : state.combo >= 4 ? '#ffd94d' : '#b8ff9e');
     return EVENT_PICKUP;
   }
 
@@ -193,6 +224,8 @@ export function createWorld(rng) {
       if (state.comboLeft <= 0) state.combo = 0;
     }
     if (state.magnetLeft > 0) state.magnetLeft -= dt;
+    if (state.dashLeft > 0) state.dashLeft -= dt;
+    if (state.dashCooldown > 0) state.dashCooldown -= dt;
 
     // Wave rollover: the lagoon darkens and the falls quicken.
     if (state.waveTime >= WAVE_SECONDS) {
@@ -203,12 +236,14 @@ export function createWorld(rng) {
     }
 
     // Steer the skiff: keys slide it, the mouse pulls it toward the pointer.
+    // A dash multiplies the speed while it lasts.
     const skiff = state.skiff;
-    const targetVx = steer.dir * SKIFF.speed;
+    const speed = state.dashLeft > 0 ? SKIFF.speed * DASH.mult : SKIFF.speed;
+    const targetVx = steer.dir * speed;
     if (steer.mouseX !== null && steer.mouseX !== undefined) {
       const centre = skiff.x + SKIFF.width / 2;
       const diff = steer.mouseX - centre;
-      skiff.vx = Math.max(-SKIFF.speed, Math.min(SKIFF.speed, diff * 9));
+      skiff.vx = Math.max(-speed, Math.min(speed, diff * 9));
     } else {
       const diff = targetVx - skiff.vx;
       const stepV = SKIFF.accel * dt;
@@ -224,6 +259,12 @@ export function createWorld(rng) {
     if (state.spawnIn <= 0) {
       state.items.push(spawnFall());
       state.spawnIn = spawnGap() * rng.range(0.75, 1.25);
+    }
+    // Shell showers from wave 2: a burst of shells, so the sky stays busy.
+    state.showerIn = (state.showerIn ?? 6) - dt;
+    if (state.showerIn <= 0 && state.wave >= SHOWER.fromWave) {
+      spawnShower();
+      state.showerIn = rng.range(SHOWER.everyMin, SHOWER.everyMax);
     }
     state.eelIn = (state.eelIn ?? 9) - dt;
     if (state.eelIn <= 0 && state.wave >= EEL_EVERY_WAVE) {
@@ -242,7 +283,7 @@ export function createWorld(rng) {
       } else {
         item.y += item.speed * dt;
         item.x += Math.sin(state.time * 1.8 + item.bob) * 14 * dt;
-        if (state.magnetLeft > 0 && item.kind === KIND_SHELL) {
+        if (state.magnetLeft > 0 && (item.kind === KIND_SHELL || item.kind === KIND_GOLDEN)) {
           const dx = skiff.x + SKIFF.width / 2 - item.x;
           item.x += Math.max(-260 * dt, Math.min(260 * dt, dx * 3 * dt));
         }
@@ -259,7 +300,7 @@ export function createWorld(rng) {
         }
       }
       if (hitSkiff(item)) {
-        if (item.kind === KIND_SHELL) events |= catchShell(item);
+        if (item.kind === KIND_SHELL || item.kind === KIND_GOLDEN) events |= catchShell(item);
         else if (item.kind === KIND_SHIELD || item.kind === KIND_MAGNET) events |= catchPickup(item);
         else events |= takeHit(item);
         if (events & EVENT_OVER) break;
@@ -281,6 +322,13 @@ export function createWorld(rng) {
       const keep = state.stars;
       Object.assign(state, freshState());
       state.stars = keep;
+    },
+    // Start a dash if the cooldown has cleared; returns whether it fired.
+    tryDash() {
+      if (state.dashCooldown > 0) return false;
+      state.dashLeft = DASH.seconds;
+      state.dashCooldown = DASH.cooldown;
+      return true;
     },
     step,
   };
