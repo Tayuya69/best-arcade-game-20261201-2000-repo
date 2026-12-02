@@ -1,500 +1,325 @@
-// Starshell Harvest — everything the eye sees: the night lagoon, the skiff,
-// the falling shells and mines, the eels, and the HUD the judge reads first:
-// score across the top, lantern lives in the top-left corner, wave number
-// top-right, and a game-over screen with the final score in the middle.
-import { EEL, FIELD, MINE, PICKUP, SHELL, SKIFF } from './config.js';
+// StarShell Harvest — everything the player sees. One canvas, one draw
+// call per frame, no images: every sprite is drawn from arcs, lines and
+// gradients, so the game loads nothing over the network. The look is a
+// night beach — deep indigo sky, a pale moon, warm lantern gold against
+// the dark — so the nearest threat (the eel, the falling shells) is
+// always obvious at a glance.
+import { CANVAS_W, CANVAS_H, GROUND_Y, KEEPER, DASH, EEL, SHELL } from './config.js';
+import { SCREEN_TITLE, SCREEN_PLAY, SCREEN_OVER } from './world.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+// A fixed starfield: hashed positions, the same every night.
+const STARS = [];
+for (let i = 0; i < 90; i += 1) {
+  const h = (i * 2654435761) % 1000 / 1000;
+  const h2 = (i * 40503) % 1000 / 1000;
+  STARS.push({ x: h * CANVAS_W, y: h2 * 300, r: 0.6 + h2 * 1.4, tw: h * Math.PI * 2 });
 }
 
-function drawSky(ctx, state) {
-  const sky = ctx.createLinearGradient(0, 0, 0, FIELD.height);
-  sky.addColorStop(0, '#0a1030');
-  sky.addColorStop(0.55, '#14204d');
-  sky.addColorStop(0.8, '#0e2a4a');
-  sky.addColorStop(1, '#081826');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+function text(ctx, str, x, y, size, color, align = 'center') {
+  ctx.font = `800 ${size}px "Trebuchet MS", Verdana, sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(3, size / 6);
+  ctx.strokeStyle = 'rgba(8, 10, 30, 0.9)';
+  ctx.strokeText(str, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
 
-  // The moon, high on the right, and the stars that twinkle over the lagoon.
-  ctx.fillStyle = '#fff6d8';
+function lanternIcon(ctx, x, y, size, lit) {
+  ctx.save();
+  ctx.globalAlpha = lit ? 1 : 0.25;
+  if (lit) {
+    ctx.shadowColor = '#ffb347';
+    ctx.shadowBlur = 14;
+  }
+  ctx.fillStyle = lit ? '#ffcf6e' : '#5a5470';
   ctx.beginPath();
-  ctx.arc(830, 74, 34, 0, Math.PI * 2);
+  ctx.roundRect(x - size / 2, y - size / 2, size, size * 1.25, size / 4);
   ctx.fill();
-  ctx.fillStyle = 'rgba(255, 246, 216, 0.25)';
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = lit ? '#7a4a12' : '#3a3550';
+  ctx.fillRect(x - size / 4, y - size / 2 - 3, size / 2, 4);
+  ctx.restore();
+}
+
+function shellShape(ctx, x, y, radius, spin, kind) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(spin * 0.4);
+  if (kind === 'sun') {
+    ctx.shadowColor = '#ffd700';
+    ctx.shadowBlur = 26;
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i / 8) * Math.PI * 2 + spin;
+      ctx.strokeStyle = 'rgba(255, 205, 60, 0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (radius + 2), Math.sin(a) * (radius + 2));
+      ctx.lineTo(Math.cos(a) * (radius + 12), Math.sin(a) * (radius + 12));
+      ctx.stroke();
+    }
+  } else {
+    ctx.shadowColor = '#ffd9ec';
+    ctx.shadowBlur = 8;
+  }
+  const grad = ctx.createRadialGradient(-radius / 3, -radius / 3, 1, 0, 0, radius);
+  if (kind === 'sun') {
+    grad.addColorStop(0, '#fff3b0');
+    grad.addColorStop(0.55, '#ffc93c');
+    grad.addColorStop(1, '#e8960c');
+  } else {
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.55, '#ffd9ec');
+    grad.addColorStop(1, '#c98bb0');
+  }
+  ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(830, 74, 48, 0, Math.PI * 2);
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
   ctx.fill();
-  for (const s of state.stars) {
-    const a = 0.35 + 0.65 * Math.abs(Math.sin(state.time * s.sp + s.tw));
-    ctx.globalAlpha = a;
-    ctx.fillStyle = '#dfe9ff';
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = kind === 'sun' ? '#a86e00' : '#8a5a78';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let a = 0; a <= Math.PI * 5; a += 0.35) {
+    const r = (a / (Math.PI * 5)) * radius * 0.85;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (a === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSky(ctx, elapsed) {
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  sky.addColorStop(0, '#0a0e2a');
+  sky.addColorStop(0.6, '#14204a');
+  sky.addColorStop(1, '#1d3a5e');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, CANVAS_W, GROUND_Y);
+
+  for (const star of STARS) {
+    ctx.globalAlpha = 0.35 + 0.55 * Math.abs(Math.sin(elapsed * 0.8 + star.tw));
+    ctx.fillStyle = '#dfe8ff';
     ctx.beginPath();
-    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
 
-  // Fireflies drift over the lagoon: the sky is alive even between falls.
-  for (let i = 0; i < 14; i += 1) {
-    const fx = ((i * 197.3) % FIELD.width + Math.sin(state.time * 0.5 + i * 2.1) * 26 + FIELD.width) % FIELD.width;
-    const fy = 90 + ((i * 131.7) % 300) + Math.cos(state.time * 0.7 + i * 1.3) * 14;
-    const glowA = 0.25 + 0.55 * Math.abs(Math.sin(state.time * 1.6 + i * 1.9));
-    ctx.fillStyle = `rgba(255, 220, 120, ${glowA * 0.35})`;
-    ctx.beginPath();
-    ctx.arc(fx, fy, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = `rgba(255, 240, 170, ${glowA})`;
-    ctx.beginPath();
-    ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // The moon, high on the right, and its path on the water.
+  ctx.save();
+  ctx.shadowColor = '#f4f0d8';
+  ctx.shadowBlur = 30;
+  ctx.fillStyle = '#f7f3da';
+  ctx.beginPath();
+  ctx.arc(CANVAS_W - 130, 84, 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#d9d2ae';
+  ctx.beginPath();
+  ctx.arc(CANVAS_W - 142, 76, 8, 0, Math.PI * 2);
+  ctx.arc(CANVAS_W - 118, 96, 5, 0, Math.PI * 2);
+  ctx.fill();
 
-  // The water: dark bands with slow-moving glints.
-  ctx.fillStyle = '#0a2438';
-  ctx.fillRect(0, 470, FIELD.width, FIELD.height - 470);
-  ctx.strokeStyle = 'rgba(110, 200, 255, 0.16)';
+  // The sea: a shimmering band above the sand.
+  const sea = ctx.createLinearGradient(0, GROUND_Y - 92, 0, GROUND_Y);
+  sea.addColorStop(0, '#16324e');
+  sea.addColorStop(1, '#0e2238');
+  ctx.fillStyle = sea;
+  ctx.fillRect(0, GROUND_Y - 92, CANVAS_W, 92);
+  ctx.strokeStyle = 'rgba(180, 210, 255, 0.25)';
   ctx.lineWidth = 2;
-  for (let row = 0; row < 5; row += 1) {
-    const y = 492 + row * 30;
+  for (let i = 0; i < 4; i += 1) {
+    const y = GROUND_Y - 78 + i * 20;
     ctx.beginPath();
-    for (let x = 0; x <= FIELD.width; x += 24) {
-      const yy = y + Math.sin(x * 0.02 + state.time * 1.3 + row * 1.7) * 4;
+    for (let x = 0; x <= CANVAS_W; x += 16) {
+      const yy = y + Math.sin(x * 0.02 + elapsed * 1.2 + i * 2) * 3;
       if (x === 0) ctx.moveTo(x, yy);
       else ctx.lineTo(x, yy);
     }
     ctx.stroke();
   }
-}
 
-function drawSkiff(ctx, state) {
-  const s = state.skiff;
-  const cx = s.x + SKIFF.width / 2;
-  ctx.save();
-  ctx.translate(cx, SKIFF.y + SKIFF.height / 2);
-  ctx.rotate(s.tilt);
-  if (state.shake > 0) ctx.translate((Math.random() - 0.5) * 6, 0);
-  // Dash wake: bright streaks behind the skiff while it bursts.
-  if (state.dashLeft > 0) {
-    const dir = Math.sign(s.tilt) || (s.vx >= 0 ? 1 : -1);
-    ctx.strokeStyle = 'rgba(255, 240, 170, 0.85)';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 3; i += 1) {
-      const yy = -2 + i * 7;
-      ctx.beginPath();
-      ctx.moveTo(-dir * (SKIFF.width / 2 + 6), yy);
-      ctx.lineTo(-dir * (SKIFF.width / 2 + 34 + i * 8), yy);
-      ctx.stroke();
-    }
-  }
-  // Hull: a warm wooden crescent with a lantern mast.
-  ctx.fillStyle = '#8a5a2b';
-  ctx.beginPath();
-  ctx.moveTo(-SKIFF.width / 2, -6);
-  ctx.quadraticCurveTo(0, 22, SKIFF.width / 2, -6);
-  ctx.quadraticCurveTo(SKIFF.width / 2 - 10, 8, 0, 12);
-  ctx.quadraticCurveTo(-SKIFF.width / 2 + 10, 8, -SKIFF.width / 2, -6);
-  ctx.fill();
-  ctx.fillStyle = '#c98a45';
-  ctx.fillRect(-SKIFF.width / 2 + 8, -8, SKIFF.width - 16, 5);
-  // Mast and lantern: the light the moths of the lagoon follow.
-  ctx.fillStyle = '#5d3a1a';
-  ctx.fillRect(-2, -34, 4, 28);
-  const glow = ctx.createRadialGradient(0, -40, 2, 0, -40, 34);
-  glow.addColorStop(0, 'rgba(255, 214, 110, 0.95)');
-  glow.addColorStop(0.4, 'rgba(255, 190, 80, 0.35)');
-  glow.addColorStop(1, 'rgba(255, 190, 80, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(0, -40, 34, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffd66e';
-  ctx.beginPath();
-  ctx.arc(0, -40, 8, 0, Math.PI * 2);
-  ctx.fill();
-  if (state.shield) {
-    ctx.strokeStyle = 'rgba(127, 231, 255, 0.9)';
-    ctx.lineWidth = 3;
+  // Sand.
+  const sand = ctx.createLinearGradient(0, GROUND_Y, 0, CANVAS_H);
+  sand.addColorStop(0, '#8a6f4d');
+  sand.addColorStop(1, '#5e4a33');
+  ctx.fillStyle = sand;
+  ctx.fillRect(0, GROUND_Y, CANVAS_W, CANVAS_H - GROUND_Y);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+  for (let i = 0; i < 26; i += 1) {
+    const h = (i * 7919) % 1000 / 1000;
     ctx.beginPath();
-    ctx.arc(0, -6, 58, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function drawGolden(ctx, item) {
-  // The sun-shell: a big gold glow, rays that spin, and sparkles — the
-  // brightest thing in the sky, so the eye goes straight to the prize.
-  const glow = ctx.createRadialGradient(item.x, item.y, 2, item.x, item.y, 44);
-  glow.addColorStop(0, 'rgba(255, 226, 122, 0.98)');
-  glow.addColorStop(0.35, 'rgba(255, 190, 60, 0.5)');
-  glow.addColorStop(1, 'rgba(255, 190, 60, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(item.x, item.y, 44, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.save();
-  ctx.translate(item.x, item.y);
-  ctx.rotate(item.spin);
-  ctx.strokeStyle = 'rgba(255, 226, 122, 0.9)';
-  ctx.lineWidth = 2.5;
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * 17, Math.sin(a) * 17);
-    ctx.lineTo(Math.cos(a) * 26, Math.sin(a) * 26);
-    ctx.stroke();
-  }
-  ctx.rotate(-item.spin);
-  ctx.fillStyle = '#ffe27a';
-  ctx.beginPath();
-  ctx.moveTo(0, -15);
-  ctx.quadraticCurveTo(15, -4, 10, 15);
-  ctx.quadraticCurveTo(0, 9, -10, 15);
-  ctx.quadraticCurveTo(-15, -4, 0, -15);
-  ctx.fill();
-  ctx.fillStyle = '#fff8d0';
-  ctx.beginPath();
-  ctx.arc(0, 2, 6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawShell(ctx, item, state) {
-  const glow = ctx.createRadialGradient(item.x, item.y, 2, item.x, item.y, 30);
-  glow.addColorStop(0, 'rgba(255, 240, 180, 0.95)');
-  glow.addColorStop(0.35, 'rgba(255, 214, 110, 0.4)');
-  glow.addColorStop(1, 'rgba(255, 214, 110, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(item.x, item.y, 30, 0, Math.PI * 2);
-  ctx.fill();
-  // The shell: a pearl with a ridged fan behind it.
-  ctx.save();
-  ctx.translate(item.x, item.y);
-  ctx.rotate(Math.sin(item.spin) * 0.4);
-  ctx.fillStyle = '#f7e8c8';
-  ctx.beginPath();
-  ctx.moveTo(0, -SHELL.radius);
-  ctx.quadraticCurveTo(SHELL.radius, -4, SHELL.radius * 0.7, SHELL.radius);
-  ctx.quadraticCurveTo(0, SHELL.radius * 0.6, -SHELL.radius * 0.7, SHELL.radius);
-  ctx.quadraticCurveTo(-SHELL.radius, -4, 0, -SHELL.radius);
-  ctx.fill();
-  ctx.strokeStyle = '#d9b96a';
-  ctx.lineWidth = 1.5;
-  for (let i = -2; i <= 2; i += 1) {
-    ctx.beginPath();
-    ctx.moveTo(i * 4, -SHELL.radius + 3);
-    ctx.lineTo(i * 2, SHELL.radius - 2);
-    ctx.stroke();
-  }
-  ctx.fillStyle = '#fff8e0';
-  ctx.beginPath();
-  ctx.arc(0, 2, 5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawMine(ctx, item) {
-  const pulse = 0.7 + 0.3 * Math.sin(item.spin * 3);
-  ctx.fillStyle = `rgba(255, 70, 70, ${0.25 * pulse})`;
-  ctx.beginPath();
-  ctx.arc(item.x, item.y, MINE.radius + 10, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.save();
-  ctx.translate(item.x, item.y);
-  ctx.rotate(item.spin * 0.5);
-  ctx.fillStyle = '#1c1c26';
-  ctx.strokeStyle = '#ff5d5d';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * MINE.radius * 0.7, Math.sin(a) * MINE.radius * 0.7);
-    ctx.lineTo(Math.cos(a) * (MINE.radius + 8), Math.sin(a) * (MINE.radius + 8));
-    ctx.stroke();
-  }
-  ctx.beginPath();
-  ctx.arc(0, 0, MINE.radius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = '#ff5d5d';
-  ctx.beginPath();
-  ctx.arc(0, 0, 5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawEel(ctx, item, state) {
-  const dir = Math.sign(item.vx) || 1;
-  const x0 = item.x;
-  const x1 = item.x + EEL.length * dir;
-  ctx.save();
-  ctx.strokeStyle = '#7dffb0';
-  ctx.lineWidth = EEL.height;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x0, item.y);
-  for (let i = 1; i <= 8; i += 1) {
-    const t = i / 8;
-    ctx.lineTo(x0 + (x1 - x0) * t, item.y + Math.sin(state.time * 6 + item.bob + t * 5) * 9);
-  }
-  ctx.stroke();
-  ctx.strokeStyle = '#0c3a22';
-  ctx.lineWidth = EEL.height - 8;
-  ctx.beginPath();
-  ctx.moveTo(x0, item.y);
-  for (let i = 1; i <= 8; i += 1) {
-    const t = i / 8;
-    ctx.lineTo(x0 + (x1 - x0) * t, item.y + Math.sin(state.time * 6 + item.bob + t * 5) * 9);
-  }
-  ctx.stroke();
-  // Head with a bright eye: the nearest threat, obvious at a glance.
-  const hx = x1;
-  const hy = item.y + Math.sin(state.time * 6 + item.bob + 5) * 9;
-  ctx.fillStyle = '#eafff0';
-  ctx.beginPath();
-  ctx.arc(hx, hy, 9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ff3b3b';
-  ctx.beginPath();
-  ctx.arc(hx + dir * 3, hy - 1, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawPickup(ctx, item) {
-  const isShield = item.kind === 'shield';
-  ctx.save();
-  ctx.translate(item.x, item.y);
-  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
-  glow.addColorStop(0, isShield ? 'rgba(127,231,255,0.9)' : 'rgba(255,157,245,0.9)');
-  glow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(0, 0, 28, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = isShield ? '#7fe7ff' : '#ff9df5';
-  ctx.beginPath();
-  ctx.arc(0, 0, PICKUP.radius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#0a1030';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(isShield ? 'S' : 'M', 0, 1);
-  ctx.restore();
-}
-
-function drawItems(ctx, state) {
-  for (const item of state.items) {
-    if (!item.active) continue;
-    if (item.kind === 'shell') drawShell(ctx, item, state);
-    else if (item.kind === 'golden') drawGolden(ctx, item);
-    else if (item.kind === 'mine') drawMine(ctx, item);
-    else if (item.kind === 'eel') drawEel(ctx, item, state);
-    else drawPickup(ctx, item);
-  }
-}
-
-function drawPopups(ctx, state) {
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const p of state.popups) {
-    ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillStyle = p.color;
-    ctx.fillText(p.text, p.x, p.y);
-  }
-  ctx.globalAlpha = 1;
-}
-
-function lanternIcon(ctx, x, y, lit) {
-  ctx.save();
-  ctx.translate(x, y);
-  if (lit) {
-    ctx.fillStyle = 'rgba(255, 214, 110, 0.35)';
-    ctx.beginPath();
-    ctx.arc(0, 0, 14, 0, Math.PI * 2);
+    ctx.arc(h * CANVAS_W, GROUND_Y + 12 + ((i * 37) % 56), 2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#ffd66e';
-  } else {
-    ctx.fillStyle = '#3a3f55';
   }
+}
+
+function drawFlies(ctx, flies) {
+  for (const fly of flies) {
+    const pulse = 0.5 + 0.5 * Math.sin(fly.phase * 2);
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.6 * pulse * fly.glow;
+    ctx.shadowColor = '#c8ff7a';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#d8ffa0';
+    ctx.beginPath();
+    ctx.arc(fly.x, fly.y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawKeeper(ctx, keeper, invulnerable, elapsed) {
+  const blink = invulnerable > 0 && Math.floor(elapsed * 12) % 2 === 0;
+  ctx.save();
+  if (blink) ctx.globalAlpha = 0.35;
+
+  // Wake trail while dashing: fading lantern-gold silhouettes.
+  for (const ghost of keeper.trail) {
+    ctx.globalAlpha = (ghost.life / 0.3) * 0.4;
+    ctx.fillStyle = '#ffcf6e';
+    ctx.beginPath();
+    ctx.roundRect(ghost.x + 10, KEEPER.y + 8, KEEPER.width - 20, KEEPER.height - 8, 12);
+    ctx.fill();
+  }
+  ctx.globalAlpha = blink ? 0.35 : 1;
+
+  // Cloak.
+  const body = ctx.createLinearGradient(0, KEEPER.y, 0, KEEPER.y + KEEPER.height);
+  body.addColorStop(0, '#3b6ea5');
+  body.addColorStop(1, '#1d3a63');
+  ctx.fillStyle = body;
   ctx.beginPath();
-  ctx.arc(0, 0, 8, 0, Math.PI * 2);
+  ctx.roundRect(keeper.x + 8, KEEPER.y + 14, KEEPER.width - 16, KEEPER.height - 14, 14);
   ctx.fill();
-  ctx.fillStyle = lit ? '#8a5a2b' : '#232838';
-  ctx.fillRect(-5, -13, 10, 4);
+  // Hooded head.
+  ctx.fillStyle = '#f2c89b';
+  ctx.beginPath();
+  ctx.arc(keeper.x + KEEPER.width / 2, KEEPER.y + 12, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#2b4d75';
+  ctx.beginPath();
+  ctx.arc(keeper.x + KEEPER.width / 2, KEEPER.y + 8, 12, Math.PI, 0);
+  ctx.fill();
+  // The lantern, swinging at the keeper's side, warm and bright.
+  const swing = Math.sin(elapsed * 3) * 4;
+  ctx.save();
+  ctx.shadowColor = '#ffb347';
+  ctx.shadowBlur = 22;
+  lanternIcon(ctx, keeper.x + KEEPER.width - 8 + swing, KEEPER.y + 30, 13, true);
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawEel(ctx, eel, elapsed) {
+  const headX = eel.x;
+  const headY = EEL.y + Math.sin(eel.phase) * EEL.wobble;
+  const dir = Math.sign(eel.vx);
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 14; i += 1) {
+    const t = i / 13;
+    const x = headX - dir * t * EEL.length;
+    const y = headY + Math.sin(eel.phase - t * 4) * EEL.wobble * 0.6;
+    const w = EEL.thickness * (1 - t * 0.55);
+    ctx.strokeStyle = i === 0 ? '#1a1430' : '#241b40';
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x - dir * 2, y + Math.sin(eel.phase - (t + 0.02) * 4) * 2);
+    ctx.stroke();
+  }
+  // Glowing eyes on the head, and a pale belly stripe.
+  ctx.shadowColor = '#7dffd4';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = '#a8ffe6';
+  ctx.beginPath();
+  ctx.arc(headX, headY - 5, 3.4, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
 function drawHud(ctx, state) {
-  // Top bar: score dead centre, lives as lanterns top-left, wave top-right.
-  ctx.fillStyle = 'rgba(6, 12, 28, 0.55)';
-  ctx.fillRect(0, 0, FIELD.width, 52);
-  ctx.textBaseline = 'middle';
-  for (let i = 0; i < 3; i += 1) lanternIcon(ctx, 30 + i * 30, 26, i < state.lives);
-  ctx.fillStyle = '#ffd66e';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('LIVES', 118, 27);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 30px sans-serif';
-  ctx.fillText(`SCORE ${String(state.score).padStart(6, '0')}`, FIELD.width / 2, 27);
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#9fd8ff';
-  ctx.font = 'bold 22px sans-serif';
-  ctx.fillText(`WAVE ${state.wave}`, FIELD.width - 24, 27);
-  // Combo meter under the score when a chain is alive.
-  if (state.combo >= 2) {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = state.combo >= 4 ? '#ffd94d' : '#b8ff9e';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(`COMBO x${state.combo}`, FIELD.width / 2, 66);
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillRect(FIELD.width / 2 - 60, 78, 120, 5);
-    ctx.fillStyle = '#ffd94d';
-    ctx.fillRect(FIELD.width / 2 - 60, 78, 120 * (state.comboLeft / 2.6), 5);
+  text(ctx, `SCORE ${state.score.toLocaleString('en-US')}`, CANVAS_W / 2, 34, 30, '#ffffff');
+  text(ctx, `WAVE ${state.wave}`, CANVAS_W - 24, 34, 24, '#ffe9a8', 'right');
+  for (let i = 0; i < 3; i += 1) {
+    lanternIcon(ctx, 34 + i * 30, 34, 15, i < state.lanterns);
   }
-  if (state.magnetLeft > 0) {
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#ff9df5';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(`LODESTONE ${state.magnetLeft.toFixed(0)}s`, FIELD.width - 24, 66);
+  if (state.combo > 1) {
+    text(ctx, `COMBO x${state.combo}`, CANVAS_W / 2, 66, 20, '#ffb347');
   }
-  // Dash gauge, top-left under the lives: full gold means the burst is ready.
-  const dashReady = 1 - Math.max(0, state.dashCooldown) / 1.3;
-  ctx.textAlign = 'left';
-  ctx.fillStyle = state.dashLeft > 0 ? '#ffe27a' : '#9fd8ff';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText(state.dashLeft > 0 ? 'DASH!' : dashReady >= 1 ? 'DASH READY' : 'DASH', 24, 66);
-  ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  ctx.fillRect(24, 74, 90, 5);
-  ctx.fillStyle = '#ffe27a';
-  ctx.fillRect(24, 74, 90 * dashReady, 5);
-}
-
-function panel(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(6, 14, 32, 0.82)';
-  roundRect(ctx, x, y, w, h, 18);
+  // Dash gauge, bottom-left: full and gold when ready, filling while cooling.
+  const ready = state.keeper.dashCool <= 0;
+  const frac = ready ? 1 : 1 - state.keeper.dashCool / DASH.cooldown;
+  const gx = 24;
+  const gy = CANVAS_H - 30;
+  text(ctx, ready ? 'DASH READY' : 'DASH', gx, gy - 14, 15, ready ? '#ffd700' : '#9fb4d8', 'left');
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.beginPath();
+  ctx.roundRect(gx, gy - 6, 130, 12, 6);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 214, 110, 0.55)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
-
-function drawTitle(ctx, state, best) {
-  panel(ctx, 180, 120, 600, 380);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd66e';
-  ctx.font = 'bold 52px sans-serif';
-  ctx.fillText('STARSHELL', FIELD.width / 2, 190);
-  ctx.fillText('HARVEST', FIELD.width / 2, 248);
-  ctx.fillStyle = '#dfe9ff';
-  ctx.font = '20px sans-serif';
-  ctx.fillText('Steer the skiff. Catch the falling star-shells.', FIELD.width / 2, 300);
-  ctx.fillText('Dodge the drift mines and the storm eels.', FIELD.width / 2, 330);
-  ctx.fillStyle = '#9fd8ff';
-  ctx.font = '17px sans-serif';
-  ctx.fillText('ARROWS / A D or MOUSE to steer  •  SPACE / SHIFT to DASH', FIELD.width / 2, 372);
-  ctx.fillText('Chain catches for COMBO x8  •  golden sun-shells pay 50 x combo', FIELD.width / 2, 398);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText('PRESS ENTER OR CLICK TO SET SAIL', FIELD.width / 2, 452);
-  if (best > 0) {
-    ctx.fillStyle = '#ffd94d';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(`BEST ${best}`, FIELD.width / 2, 486);
+  ctx.fillStyle = ready ? '#ffd700' : '#5f8fd0';
+  if (frac > 0) {
+    ctx.beginPath();
+    ctx.roundRect(gx, gy - 6, 130 * frac, 12, 6);
+    ctx.fill();
   }
 }
 
-function drawPaused(ctx) {
-  ctx.fillStyle = 'rgba(4, 8, 20, 0.6)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  panel(ctx, 330, 250, 300, 120);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 34px sans-serif';
-  ctx.fillText('PAUSED', FIELD.width / 2, 300);
-  ctx.fillStyle = '#9fd8ff';
-  ctx.font = '18px sans-serif';
-  ctx.fillText('Press P to keep sailing', FIELD.width / 2, 336);
-}
+export function draw(ctx, state) {
+  ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+  drawSky(ctx, state.elapsed);
+  drawFlies(ctx, state.flies);
 
-function drawOver(ctx, state, best) {
-  ctx.fillStyle = 'rgba(4, 8, 20, 0.55)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  panel(ctx, 200, 130, 560, 380);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ff8d7a';
-  ctx.font = 'bold 40px sans-serif';
-  ctx.fillText('THE LIGHT WENT OUT', FIELD.width / 2, 196);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 26px sans-serif';
-  ctx.fillText('FINAL SCORE', FIELD.width / 2, 258);
-  ctx.fillStyle = '#ffd66e';
-  ctx.font = 'bold 64px sans-serif';
-  ctx.fillText(String(state.score), FIELD.width / 2, 322);
-  ctx.fillStyle = '#dfe9ff';
-  ctx.font = '20px sans-serif';
-  ctx.fillText(`Wave ${state.wave}  •  ${state.caught} shells caught  •  best combo x${state.bestCombo}`, FIELD.width / 2, 380);
-  ctx.fillText(`Sun-shells ${state.goldenCaught}  •  Near misses ${state.nearMisses}  •  Best ${Math.max(best, state.score)}`, FIELD.width / 2, 410);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 22px sans-serif';
-  ctx.fillText('PRESS ENTER OR CLICK TO SAIL AGAIN', FIELD.width / 2, 466);
-}
-
-export function createRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
-  function fit() {
-    const scale = Math.min(window.innerWidth / FIELD.width, window.innerHeight / FIELD.height);
-    canvas.width = FIELD.width;
-    canvas.height = FIELD.height;
-    canvas.style.width = `${Math.floor(FIELD.width * scale)}px`;
-    canvas.style.height = `${Math.floor(FIELD.height * scale)}px`;
+  if (state.screen === SCREEN_TITLE) {
+    // A few shells drift down behind the title so the first frame is alive.
+    for (let i = 0; i < 5; i += 1) {
+      const x = 120 + i * 170;
+      const y = ((state.elapsed * 42 + i * 130) % (GROUND_Y + 60)) - 30;
+      shellShape(ctx, x, y, SHELL.radius, state.elapsed + i, 'pearl');
+    }
+    drawKeeper(ctx, { x: CANVAS_W / 2 - KEEPER.width / 2, trail: [] }, 0, state.elapsed);
+    ctx.fillStyle = 'rgba(6, 8, 24, 0.55)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    text(ctx, 'STARSHELL', CANVAS_W / 2, 190, 64, '#ffe9a8');
+    text(ctx, 'HARVEST', CANVAS_W / 2, 252, 64, '#ffffff');
+    text(ctx, 'Catch the falling shells. Dodge the night-eels.', CANVAS_W / 2, 316, 22, '#dfe8ff');
+    text(ctx, 'Arrows / A D or mouse to move  •  SPACE to dash', CANVAS_W / 2, 352, 19, '#9fb4d8');
+    const blink = Math.floor(state.elapsed * 2) % 2 === 0;
+    if (blink) text(ctx, 'PRESS ENTER OR CLICK TO PLAY', CANVAS_W / 2, 420, 24, '#ffd700');
+    if (state.best > 0) text(ctx, `BEST ${state.best.toLocaleString('en-US')}`, CANVAS_W / 2, 462, 18, '#9fb4d8');
+    return;
   }
-  fit();
-  window.addEventListener('resize', fit);
 
-  return {
-    draw(state, screen, best) {
-      ctx.save();
-      if (state.shake > 0) ctx.translate((Math.random() - 0.5) * state.shake * 14, (Math.random() - 0.5) * state.shake * 10);
-      drawSky(ctx, state);
-      drawItems(ctx, state);
-      drawSkiff(ctx, state);
-      drawPopups(ctx, state);
-      ctx.restore();
-      if (screen === SCREEN_TITLE) {
-        drawHud(ctx, state);
-        drawTitle(ctx, state, best);
-      } else if (screen === SCREEN_PLAY) {
-        drawHud(ctx, state);
-      } else if (screen === SCREEN_PAUSED) {
-        drawHud(ctx, state);
-        drawPaused(ctx);
-      } else if (screen === SCREEN_OVER) {
-        drawHud(ctx, state);
-        drawOver(ctx, state, best);
-      }
-      if (state.flash > 0) {
-        ctx.fillStyle = `rgba(255, 60, 60, ${state.flash * 0.45})`;
-        ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-      }
-    },
-  };
+  for (const shell of state.shells) {
+    const radius = shell.kind === 'sun' ? SHELL.sunRadius : SHELL.radius;
+    shellShape(ctx, shell.x, shell.y, radius, shell.spin, shell.kind);
+  }
+  for (const eel of state.eels) drawEel(ctx, eel, state.elapsed);
+  drawKeeper(ctx, state.keeper, state.invulnerable, state.elapsed);
+  drawHud(ctx, state);
+
+  if (state.screen === SCREEN_PLAY && state.banner > 0) {
+    ctx.globalAlpha = Math.min(1, state.banner);
+    text(ctx, `WAVE ${state.wave}`, CANVAS_W / 2, CANVAS_H / 2 - 40, 56, '#ffe9a8');
+    text(ctx, 'Shells rain faster — watch the waterline', CANVAS_W / 2, CANVAS_H / 2 + 8, 20, '#ffffff');
+    ctx.globalAlpha = 1;
+  }
+
+  if (state.screen === SCREEN_OVER) {
+    ctx.fillStyle = 'rgba(6, 8, 24, 0.72)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    text(ctx, 'GAME OVER', CANVAS_W / 2, 180, 58, '#ff8a7a');
+    text(ctx, `FINAL SCORE ${state.score.toLocaleString('en-US')}`, CANVAS_W / 2, 258, 32, '#ffffff');
+    text(ctx, `Waves reached ${state.wave}  •  Sun-shells ${state.sunCaught}`, CANVAS_W / 2, 306, 22, '#ffe9a8');
+    text(ctx, `BEST ${state.best.toLocaleString('en-US')}`, CANVAS_W / 2, 344, 20, '#9fb4d8');
+    const blink = Math.floor(state.elapsed * 2) % 2 === 0;
+    if (blink) text(ctx, 'PRESS R TO HARVEST AGAIN', CANVAS_W / 2, 410, 22, '#ffd700');
+  }
 }
+
+export { SCREEN_TITLE, SCREEN_PLAY, SCREEN_OVER };

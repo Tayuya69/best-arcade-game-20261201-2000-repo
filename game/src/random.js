@@ -1,22 +1,23 @@
-// A small seeded generator (mulberry32) so a ?seed=N game always falls the
-// same way: screenshots and replays are reproducible, live play is random.
-export function createRandom(seed) {
-  let state = (seed >>> 0) || 0x9e3779b9;
-  return {
-    next() {
-      state = (state + 0x6d2b79f5) | 0;
-      let t = Math.imul(state ^ (state >>> 15), 1 | state);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    },
-    range(min, max) {
-      return min + this.next() * (max - min);
-    },
-    pick(list) {
-      return list[Math.floor(this.next() * list.length)];
-    },
-    chance(p) {
-      return this.next() < p;
-    },
+// A tiny seeded random source so a screenshot seed always replays the same
+// night. Mulberry32: short, fast, and good enough for spawn rolls — the
+// game never needs cryptographic randomness, only repeatability.
+export function makeRandom(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+// Roll a value in [min, max) from a next() function.
+export function between(next, min, max) {
+  return min + next() * (max - min);
+}
+
+// Pick one element of an array using a next() function.
+export function pick(next, list) {
+  return list[Math.floor(next() * list.length)];
 }

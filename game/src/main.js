@@ -1,133 +1,91 @@
-// Boot and the one loop: input is read every frame, the world advances in
-// fixed 1/60 s steps (several in a slow frame, none in a fast one), and the
-// renderer paints what is there. The game moves between four screens:
-// title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|wave|end (with
-// &seed=N) stages that scene instead of running the loop, paints it twice
-// and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_NEAR_MISS, EVENT_OVER, EVENT_PICKUP, EVENT_WAVE } from './world.js';
-import { ACTION_CONFIRM, ACTION_DASH, ACTION_PAUSE, createInput } from './input.js';
-import { createAudio } from './audio.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// StarShell Harvest — bootstrap and frame loop. It wires the canvas, the
+// input, the world and the renderer together, and nothing else: the rules
+// live in world.js, the pictures in render.js. With ?shot=name&seed=N in
+// the URL it stages one deterministic screenshot scene instead of starting
+// the live game, and reports what it staged in window.__starshell so a
+// headless check can read the score, wave and screen back out.
+import { CANVAS_W, CANVAS_H, STEP } from './config.js';
+import { makeWorld, EVENT_CATCH, EVENT_SUN, EVENT_HIT, EVENT_WAVE, EVENT_OVER } from './world.js';
+import { makeInput } from './input.js';
+import { draw } from './render.js';
+import { makeAudio } from './audio.js';
 import { stageShot } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+const canvas = document.getElementById('game');
+const statusLine = document.getElementById('status');
+const debugLine = document.getElementById('debug');
+const ctx = canvas.getContext('2d');
 
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
+const shotName = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isFinite(seedParam) && seedParam > 0
+  ? seedParam
+  : (Date.now() % 2147483647) + 1;
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-const input = createInput(canvas);
-const audio = createAudio();
+const world = makeWorld(seed);
+const input = makeInput(canvas);
+const audio = makeAudio();
 
-let screen = SCREEN_TITLE;
-let best = readBest();
-let lastTime = 0;
-let accumulator = 0;
+window.__starshell = { screen: world.state.screen, score: 0, wave: 1, sunCaught: 0, error: null };
+window.addEventListener('error', (event) => {
+  window.__starshell.error = String(event.message || event.error || 'unknown error');
+});
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+function report() {
+  const state = world.state;
+  window.__starshell.screen = state.screen;
+  window.__starshell.score = state.score;
+  window.__starshell.wave = state.wave;
+  window.__starshell.sunCaught = state.sunCaught;
+  const line = `screen=${state.screen} score=${state.score} wave=${state.wave} sun=${state.sunCaught} lanterns=${state.lanterns} combo=${state.combo}`;
+  if (statusLine) statusLine.textContent = line;
+  if (debugLine) debugLine.textContent = line;
 }
 
-function saveBest() {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(best));
-  } catch {
-    // A best score that cannot be stored is still shown this session.
-  }
-}
-
-function announce() {
-  const s = world.state;
-  const line =
-    screen === SCREEN_TITLE
-      ? `Starshell Harvest. Best ${best}. Press Enter to set sail.`
-      : screen === SCREEN_OVER
-        ? `Game over. Final score ${s.score}. Best ${best}. Press Enter to sail again.`
-        : `Score ${s.score}, wave ${s.wave}, ${s.lives} lives, combo times ${s.combo}.`;
-  status.textContent = line;
-}
-
-function handleEvents(events) {
-  if (events & EVENT_PICKUP) audio.pickup(world.state.combo);
-  if (events & EVENT_NEAR_MISS) audio.nearMiss();
+function playEvents(events) {
+  if (events & EVENT_SUN) audio.sun();
+  else if (events & EVENT_CATCH) audio.catch();
   if (events & EVENT_HIT) audio.hit();
   if (events & EVENT_WAVE) audio.wave();
-  if (events & EVENT_OVER) {
-    audio.over();
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest();
-    }
-    screen = SCREEN_OVER;
-    announce();
-  }
+  if (events & EVENT_OVER) audio.over();
 }
 
-function frame(now) {
-  const dt = Math.min(MAX_FRAME, (now - lastTime) / 1000 || 0);
-  lastTime = now;
-  if (input.consume(ACTION_PAUSE) && (screen === SCREEN_PLAY || screen === SCREEN_PAUSED)) {
-    screen = screen === SCREEN_PLAY ? SCREEN_PAUSED : SCREEN_PLAY;
-    announce();
-  }
-  if (screen === SCREEN_TITLE) {
-    world.step(dt, { dir: 0, mouseX: null }, true);
-    if (input.consume(ACTION_CONFIRM)) {
-      audio.unlock();
-      world.reset();
-      screen = SCREEN_PLAY;
-      announce();
-    }
-  } else if (screen === SCREEN_PLAY) {
-    if (input.consume(ACTION_DASH) && world.tryDash()) audio.dash();
-    accumulator += dt;
-    while (accumulator >= STEP) {
-      accumulator -= STEP;
-      const events = world.step(STEP, input.steer(), false);
-      handleEvents(events);
-      if (screen !== SCREEN_PLAY) break;
-    }
-  } else if (screen === SCREEN_OVER) {
-    world.step(dt, { dir: 0, mouseX: null }, true);
-    if (input.consume(ACTION_CONFIRM)) {
-      audio.unlock();
-      world.reset();
-      screen = SCREEN_PLAY;
-      announce();
-    }
-  }
-  renderer.draw(world.state, screen, best);
-  requestAnimationFrame(frame);
-}
-
-if (shot) {
-  // A staged screenshot: play the scene, paint it, and tell the caller.
-  const staged = stageShot(shot, world);
-  screen = staged.screen;
-  best = Math.max(staged.best, readBest());
-  if (screen === SCREEN_OVER && world.state.score > best) best = world.state.score;
-  renderer.draw(world.state, screen, best);
-  renderer.draw(world.state, screen, best);
-  announce();
-  window.__shotReady = true;
+if (shotName !== null) {
+  // Screenshot mode: stage the scene, draw it once, and stop. No loop,
+  // no input — the frame is exactly what the staged world looks like.
+  const staged = stageShot(shotName, world);
+  world.state.best = staged.best;
+  draw(ctx, world.state);
+  report();
 } else {
-  announce();
-  requestAnimationFrame((now) => {
-    lastTime = now;
+  let last = performance.now();
+  let leftover = 0;
+  canvas.addEventListener('pointerdown', () => audio.unlock(), { once: true });
+  window.addEventListener('keydown', () => audio.unlock(), { once: true });
+
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    leftover += dt;
+    while (leftover >= STEP) {
+      const pressed = input.eat();
+      const controls = {
+        left: input.left,
+        right: input.right,
+        dash: pressed.dash,
+        start: pressed.start,
+        restart: pressed.restart,
+        mouseX: input.mouseX,
+        usingMouse: input.usingMouse,
+      };
+      const events = world.step(STEP, controls);
+      playEvents(events);
+      leftover -= STEP;
+    }
+    draw(ctx, world.state);
+    report();
     requestAnimationFrame(frame);
-  });
+  }
+  requestAnimationFrame(frame);
 }

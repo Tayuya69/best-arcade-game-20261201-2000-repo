@@ -1,65 +1,65 @@
-// Tiny WebAudio synth: no audio files, every blip is an oscillator shaped
-// in code. Silent until the first gesture, and never throws in headless runs.
-export function createAudio() {
+// StarShell Harvest — sound, synthesized live with WebAudio. No audio
+// files are shipped: every effect is a short oscillator phrase, built the
+// first time the player touches a key or the pointer so browsers allow it.
+// If audio is unavailable the game plays on silently.
+export function makeAudio() {
   let context = null;
   let muted = false;
 
   function ensure() {
-    if (context) return context;
+    if (context !== null) return context;
     try {
       const Ctor = window.AudioContext || window.webkitAudioContext;
       if (!Ctor) return null;
       context = new Ctor();
     } catch {
-      return null;
+      context = null;
     }
     return context;
   }
 
-  function blip(freq, seconds, type, gain, slideTo) {
-    if (muted) return;
+  function tone(freq, seconds, kind, volume, slideTo) {
     const ctx = ensure();
-    if (!ctx || ctx.state === 'suspended') return;
+    if (ctx === null || muted) return;
     try {
+      if (ctx.state === 'suspended') void ctx.resume();
       const osc = ctx.createOscillator();
-      const amp = ctx.createGain();
-      osc.type = type;
+      const gain = ctx.createGain();
+      osc.type = kind;
       osc.frequency.setValueAtTime(freq, ctx.currentTime);
       if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, ctx.currentTime + seconds);
-      amp.gain.setValueAtTime(gain, ctx.currentTime);
-      amp.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + seconds);
-      osc.connect(amp).connect(ctx.destination);
+      gain.gain.setValueAtTime(volume, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + seconds);
+      osc.connect(gain).connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + seconds);
     } catch {
-      // A sound that cannot play is never a reason to stop the game.
+      // A blocked or torn-down context must never break the game.
     }
   }
 
   return {
     unlock() {
-      const ctx = ensure();
-      if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+      ensure();
     },
-    pickup(combo) {
-      blip(520 + Math.min(combo, 8) * 60, 0.16, 'sine', 0.12, 940);
+    catch() {
+      tone(660, 0.12, 'sine', 0.14, 990);
     },
-    nearMiss() {
-      blip(880, 0.1, 'triangle', 0.08, 1320);
+    sun() {
+      tone(523, 0.1, 'triangle', 0.16);
+      setTimeout(() => tone(784, 0.12, 'triangle', 0.16), 70);
+      setTimeout(() => tone(1046, 0.18, 'triangle', 0.16), 140);
     },
     hit() {
-      blip(220, 0.3, 'sawtooth', 0.14, 55);
+      tone(160, 0.3, 'sawtooth', 0.18, 55);
     },
     wave() {
-      blip(330, 0.35, 'triangle', 0.1, 660);
-    },
-    dash() {
-      blip(180, 0.18, 'sawtooth', 0.1, 720);
+      tone(392, 0.12, 'sine', 0.14);
+      setTimeout(() => tone(587, 0.2, 'sine', 0.14), 110);
     },
     over() {
-      blip(392, 0.22, 'sine', 0.12, 392);
-      setTimeout(() => blip(311, 0.3, 'sine', 0.12, 311), 220);
-      setTimeout(() => blip(262, 0.5, 'sine', 0.12, 196), 480);
+      tone(330, 0.25, 'triangle', 0.15, 220);
+      setTimeout(() => tone(220, 0.4, 'triangle', 0.15, 110), 220);
     },
     toggleMute() {
       muted = !muted;
